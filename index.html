@@ -369,7 +369,7 @@
         <button data-v="close">Close</button><button data-v="medium">Medium</button><button data-v="far">Far</button></div></div>
     </div>
     <div class="btnRow"><button class="bigBtn" id="startBtn">Set Sail ⛵</button><button class="ghostBtn" id="helpBtn" title="Help — controls" aria-label="Help — controls">?</button></div>
-    <div class="ver">v11.56</div>
+    <div class="ver">v11.57</div>
     <div class="stats">
       <div class="stat"><div class="v" id="bestDist">0 nm</div><div class="k">Best distance</div></div>
       <div class="stat"><div class="v" id="bestScore">0</div><div class="k">Best score</div></div>
@@ -1216,7 +1216,7 @@ const oceanMat = new THREE.ShaderMaterial({
       // v11.14: subsurface scatter — thin crests glow deep translucent
       // turquoise-blue when backlit (looking toward the sun through the
       // wave). Stronger on steep, thin crests (vSteep) as well as high ones.
-      float sss = pow(max(dot(V, -uSunDir), 0.0), 6.0) * smoothstep(0.55, 0.95, vH) * (0.5 + 0.5 * smoothstep(0.3, 0.8, vSteep)); // v11.54: pow 3 -> 6, gate (0.25,1.0) -> (0.55,0.95) — thin sun-facing crests only
+      float sss = pow(max(dot(V, -uSunDir), 0.0), 4.0) * smoothstep(0.55, 0.95, vH) * (0.7 + 0.3 * smoothstep(0.3, 0.8, vSteep)); // v11.57: pow 6 -> 4, steep floor 0.5 -> 0.7 — thin sun-facing crests only
       water = mix(water, vec3(0.02, 0.55, 0.50), clamp(sss * 1.4, 0.0, 0.85)); // v11.54: SSS is a colour mix now, not an additive term — it survives the Fresnel mix instead of being diluted by it
       // Schlick Fresnel: sky reflection takes over at grazing angles
       float F = 0.03 + 0.97 * pow(1.0 - ndv, 5.0);
@@ -2470,7 +2470,7 @@ for(let i = 0; i < 240; i++){ // v11.54: 160 -> 240 — smoke columns now live 4
   sp.scale.set(4, 4, 1);
   sp.visible = false;
   scene.add(sp);
-  spritePool.push({sp, life: 0, max: 1, vx: 0, vy: 0, vz: 0, grow: 0, fade: 1});
+  spritePool.push({sp, life: 0, max: 1, vx: 0, vy: 0, vz: 0, grow: 0, fade: 1, follow: null, fx: 0, fz: 0}); // v11.57: follow/fx/fz - damage smoke follows its ship
 }
 let spCursor = 0;
 function spawnSprite(x, y, z, life, sx, sy, grow, color, opacity){
@@ -2480,7 +2480,7 @@ function spawnSprite(x, y, z, life, sx, sy, grow, color, opacity){
   s.sp.scale.set(sx, sy, 1);
   s.sp.material.color.setHex(color);
   s.life = life; s.max = life; s.grow = grow; s.fade = opacity;
-  s.vx = 0; s.vy = 0; s.vz = 0;
+  s.vx = 0; s.vy = 0; s.vz = 0; s.follow = null; s.fx = 0; s.fz = 0; // v11.57: reset ship-follow
   s.sp.visible = true;
   return s;
 }
@@ -2491,6 +2491,7 @@ function updateSprites(dt){
     s.sp.position.x += s.vx * dt;
     s.sp.position.y += s.vy * dt;
     s.sp.position.z += s.vz * dt;
+    if(s.follow){ const sh = s.follow, ch = Math.cos(sh.heading), sn = Math.sin(sh.heading); s.sp.position.x = sh.x + s.fx * ch - s.fz * sn; s.sp.position.z = sh.z + s.fx * sn + s.fz * ch; } // v11.57: damage smoke follows its ship - x/z from the anchor each frame, y still rises via vy
     const f = Math.max(0, s.life / s.max);
     s.sp.material.opacity = s.fade * f;
     const g = 1 + s.grow * dt;
@@ -4275,6 +4276,7 @@ function update(dt){
         if(s.fireSmokeT > 0.2){ // v11.27: 0.3 -> 0.2 s — the smoke column feeds faster
           s.fireSmokeT = 0;
           const sm = spawnSprite(s.x + fLx * fch - fLz * fsn, s.y + (s.deckY || 3.2) + 1.5, s.z + fLx * fsn + fLz * fch, 4.0, (3 + s.fire * 1.5) * szF, (3 + s.fire * 1.5) * szF, 0.4, 0x141414, 0.85); // v11.54: narrower base (3+1.5x), slower growth (0.4, not x33), life 4.0 s, emitted at deck height — an 18-u column
+          sm.follow = s; sm.fx = fLx; sm.fz = fLz; // v11.57: fire smoke follows its ship
           sm.vy = 4.5; sm.vx = Math.sin(state.windDir) * 1.2; sm.vz = -Math.cos(state.windDir) * 1.2;
         }
         s.fire = Math.max(0, s.fire - dt * (s.floodTotal > 0.4 ? 0.03 : 0.008)); // v11.54: 0.05/0.015 -> 0.03/0.008 — fire 1.0 lasts 125 s dry (was 67 s), 33 s flooded (was 20 s)
@@ -4302,6 +4304,7 @@ function update(dt){
           const sz = s.z + s.smokeLx * fsn + s.smokeLz * fch;
           const szF = Math.max(1, (s.group.userData.len || 42) / 42); // v11.27: smoke scales with the ship
           const sm = spawnSprite(sx, s.y + (s.deckY || 2.5), sz, 4.0, 2.2 * szF, 2.2 * szF, 0.45, 0x1a1a1a, hpFrac < 0.4 ? 0.85 : 0.65); // v11.54: narrower base (2.2x), slower growth (0.45), life 4.0 s, emitted at deck height — a 14-u column
+          sm.follow = s; sm.fx = s.smokeLx; sm.fz = s.smokeLz; // v11.57: hurt smoke follows its ship
           sm.vy = 3.5; // v11.54: 2.5 -> 3.5 — the column rises higher
           if(hpFrac < 0.4 && Math.random() < 0.7){ // v11.27: 0.5 -> 0.7 — more embers below 40%
             spawnParticle(sx, s.y + 2, sz, (Math.random() - 0.5), 2 + Math.random() * 2, (Math.random() - 0.5),
@@ -5211,6 +5214,7 @@ function updateEnemies(dt){
         const sx = e.x + e.smokeLx * fch - e.smokeLz * fsn;
         const sz = e.z + e.smokeLx * fsn + e.smokeLz * fch;
         const sm = spawnSprite(sx, e.y + (e.deckY || 2.5), sz, 4.0, 2.2 * eszF, 2.2 * eszF, 0.45, 0x1a1a1a, eHpFrac < 0.4 ? 0.85 : 0.65); // v11.54: narrower base, slower growth, life 4.0 s, deck height — a 14-u column
+        sm.follow = e; sm.fx = e.smokeLx; sm.fz = e.smokeLz; // v11.57: hurt smoke follows its ship
         sm.vy = 3.5;
         if(eHpFrac < 0.4 && Math.random() < 0.7){
           spawnParticle(sx, e.y + 2, sz, (Math.random() - 0.5), 2 + Math.random() * 2, (Math.random() - 0.5),
@@ -5250,6 +5254,7 @@ function updateEnemies(dt){
       if(e.fireSmokeT > 0.2){
         e.fireSmokeT = 0;
         const sm = spawnSprite(e.x + fLx * fch - fLz * fsn, e.y + (e.deckY || 3.2) + 1.5, e.z + fLx * fsn + fLz * fch, 4.0, (3 + e.fire * 1.5) * eszF, (3 + e.fire * 1.5) * eszF, 0.4, 0x141414, 0.85); // v11.54: narrower base, slower growth, life 4.0 s, deck height — an 18-u column
+        sm.follow = e; sm.fx = fLx; sm.fz = fLz; // v11.57: fire smoke follows its ship
         sm.vy = 4.5; sm.vx = Math.sin(state.windDir) * 1.2; sm.vz = -Math.cos(state.windDir) * 1.2;
       }
       e.fire = Math.max(0, e.fire - dt * 0.008); // v11.54: 0.015 -> 0.008 — fire 1.0 lasts 125 s, like the player fire
