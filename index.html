@@ -367,7 +367,7 @@
         <button data-v="close">Close</button><button data-v="medium">Medium</button><button data-v="far">Far</button></div></div>
     </div>
     <div class="btnRow"><button class="bigBtn" id="startBtn">Set Sail ⛵</button><button class="ghostBtn" id="helpBtn" title="Help — controls" aria-label="Help — controls">?</button></div>
-    <div class="ver">v11.51</div>
+    <div class="ver">v11.52</div>
     <div class="stats">
       <div class="stat"><div class="v" id="bestDist">0 nm</div><div class="k">Best distance</div></div>
       <div class="stat"><div class="v" id="bestScore">0</div><div class="k">Best score</div></div>
@@ -5812,12 +5812,7 @@ function steerJetTo(jet, tx, ty, tz, slowingR, maxSpeed, dt){
       jet.pitch = Math.asin(Math.max(-1, Math.min(1, jet.vy / Math.max(1, jet.speed)))) + aoa;
       if(jet.pitch > 1.05) jet.pitch = 1.05; else if(jet.pitch < -1.05) jet.pitch = -1.05; // v11.45 F7: pitch clamp +-60 deg
     }
-    // v11.45 F5: SAM-evasion break — force a 60 deg bank (+-1.05 rad) into the
-    // threat. D1 caps the coordinated bank at ~50 deg (atan(18/15)), so the
-    // break overrides it; the turn rate is still capped by the lateral accel.
-    // Sign: defSide +1 is a break to the RIGHT, which banks right = NEGATIVE
-    // roll in this game's convention (right turn -> roll < 0), hence the minus.
-    const targetRoll = stalled ? jet.stallSide * 0.5 : (jet.defensiveT > 0 ? -(jet.defSide || 1) * 1.05 : pullout ? 0 : Math.max(-1.31, Math.min(1.31, -Math.atan2(jet.speed * jet.omegaSm, 15)))); // v11.45 F1: one wing drops (+-0.5 rad) in the stall; v11.43 D1: coordinated bank; D9: wings level in pullout
+    const targetRoll = stalled ? jet.stallSide * 0.5 : (pullout ? 0 : Math.max(-1.31, Math.min(1.31, -Math.atan2(jet.speed * jet.omegaSm, 15)))); // v11.45 F1: one wing drops (+-0.5 rad) in the stall; v11.43 D1: coordinated bank; D9: wings level in pullout
     jet.roll += Math.max(-3.8 * dt, Math.min(3.8 * dt, targetRoll - jet.roll)); // v11.43 D4: constant 220 deg/s roll rate
   }
   const seaH = getOceanDataAt(jet.x, jet.z, state.t).height;
@@ -5859,8 +5854,6 @@ class FighterJetEntity {
     this.stalled = false; // v11.45 F1: stall state (below 18 u/s the wing stops flying)
     this.stallSide = 1; // v11.45 F1: wing-drop side (+1/-1, picked per stall)
     this.buffT = 0; // v11.45 F1: buffet puff timer
-    this.defensiveT = 0; // v11.45 F5: SAM-evasion break timer
-    this.defSide = 1; // v11.45 F5: break direction (+1 right / -1 left)
     this.diveT = 0; // v11.45 F2: wingman dive-stagger timer
   }
   // Build (or rebuild) the 3D model. Uses the Super Hornet GLB; if it failed
@@ -6220,28 +6213,7 @@ class FighterJetEntity {
     }
     // Flight states are driven by the squadron (it sets this.aimPoint and
     // the speed); the jet steers there.
-    // v11.45 F5: SAM-evasion break — a SAM homing on this jet: break hard
-    // into the threat (a 90 deg turn, so the D1 coordinated bank goes to
-    // ~60 deg) and dump flares. Overrides the mission aim for 2-3 s.
-    const sam = samMissiles.find(m => m.target === this && !m.dead);
-    if(sam){
-      this.defensiveT = 2.5;
-      const sbx = sam.x - this.x, sbz = sam.z - this.z;
-      this.defSide = wrapAngle(Math.atan2(sbx, -sbz) - this.heading) >= 0 ? 1 : -1;
-    }
     let ap = this.aimPoint;
-    if(this.defensiveT > 0){
-      this.defensiveT -= dt;
-      const bh = this.heading + (this.defSide || 1) * Math.PI / 2;
-      ap = { x: this.x + Math.sin(bh) * 150, y: this.y, z: this.z - Math.cos(bh) * 150 };
-      this.flareT -= dt;
-      if(this.flareT <= 0){
-        this.flareT = 0.15;
-        for(let k = 0; k < 3; k++){
-          spawnParticle(this.x, this.y, this.z, (Math.random() - 0.5) * 4, -2 - Math.random() * 2, (Math.random() - 0.5) * 4, 0.6, 1, 0.85, 0.4, 0);
-        }
-      }
-    }
     const ph = this.squadron ? this.squadron.attackPhase : '';
     const spd = this.state === 'trap' ? JET_TRAP_SPEED : this.state === 'attack' ? (ph === 'dive' ? JET_DIVE_SPEED : ph === 'popup' ? JET_CRUISE_SPEED : JET_ATTACK_SPEED) : JET_CRUISE_SPEED; // v11.43 D11/D12: popup 55, dive 80, pullout 70, egress 55, trap 48
     steerJetTo(this, ap.x, ap.y, ap.z, this.state === 'trap' ? 8 : 40, spd, dt);
@@ -6677,11 +6649,11 @@ class AirSquadron {
         }
         const d = Math.hypot(tgt.x - leader.x, tgt.z - leader.z);
         if(this.loadout === 'asm'){
-          // Medium altitude, standoff: stop ~260 out and fire.
+          // Medium altitude, standoff: stop ~310 out and fire.
           const seaH = getOceanDataAt(leader.x, leader.z, state.t).height;
-          const ap = approachPoint(leader, tgt, 260);
+          const ap = approachPoint(leader, tgt, 310);
           this.setFormationAim(leader, ap.x, seaH + 42, ap.z, JET_CRUISE_SPEED);
-          if(d < 280){ this.state = 'attack'; this.t = 0; alive.forEach(j => { j.fired = false; }); }
+          if(d < 320){ this.state = 'attack'; this.t = 0; alive.forEach(j => { j.fired = false; }); }
         } else {
           // Low over the waves toward the target.
           const seaH = getOceanDataAt(leader.x, leader.z, state.t).height;
@@ -6697,7 +6669,7 @@ class AirSquadron {
           // Standoff missile run: fire once in range, then bank away.
           const d = Math.hypot(tgt.x - leader.x, tgt.z - leader.z);
           alive.forEach(j => {
-            if(!j.fired && d < 300){
+            if(!j.fired && d < 320){
               j.fired = true;
               for(let k = 0; k < j.ordnance; k++){
                 if(airMissileSystem) airMissileSystem.fire(j, tgt);
@@ -6711,7 +6683,7 @@ class AirSquadron {
             toast('🚀 ' + this.label + ' weapons free', 'missiles away — egressing');
           } else {
             // Hold the standoff while the jets fire.
-            const ap = approachPoint(leader, tgt, 260);
+            const ap = approachPoint(leader, tgt, 310);
             const seaH = getOceanDataAt(leader.x, leader.z, state.t).height;
             this.setFormationAim(leader, ap.x, seaH + 42, ap.z, JET_CRUISE_SPEED);
           }
@@ -6742,7 +6714,7 @@ class AirSquadron {
             const ldx = tx - leader.x, ldz = tz - leader.z;
             const ld = Math.hypot(ldx, ldz) || 1;
             const ux = ldx / ld, uz = ldz / ld;
-            const sAim = Math.max(0, ld - 80);
+            const sAim = Math.max(0, ld - 52);
             // v11.45 F2: if the leader already released, it holds level at
             // sea+30 while the wingman finishes its (delayed, higher) dive.
             if(leader.fired){
@@ -6752,7 +6724,7 @@ class AirSquadron {
               this.setFormationAim(leader, tx - ux * sAim, seaH + 30 + (sAim - 45) * 0.577, tz - uz * sAim, JET_DIVE_SPEED);
             }
             // v11.45 F2: wingman dive stagger — rolls in 2 s after the leader,
-            // 10 units higher (release at sea+40). While delayed it holds at
+            // 10 units higher (releases on the impact gate below, not at a fixed altitude). While delayed it holds at
             // the popup altitude. Once the delay is up it flies its OWN dive
             // to the target on the same 30 deg line, 10 higher — NOT the
             // leader's position (the leader has already released and flown
@@ -6796,16 +6768,27 @@ class AirSquadron {
                 j.aimPoint.z = j.diveAimPt.z;
               }
             });
-            // v11.45 F2: per-jet release — the wingman releases 2 s later at
-            // sea+40 (the leader releases at sea+30). Pull out when all have
-            // fired, or when the leader is below the min release (abort).
+            // v11.52: per-jet release — the wingman releases 2 s later than
+            // the leader, on the predicted-impact gate below: a bomb drops
+            // only when its predicted impact lands inside the central 80%
+            // of the hull, wings-level. Pull out when all have fired, or
+            // when the leader is below the min release (abort).
             alive.forEach(j => {
               if(j.fired) return;
               const isWing = j !== leader;
               if(isWing && (j.diveT === undefined || j.diveT < 2)) return;
-              const dj = Math.hypot(tgt.x - j.x, tgt.z - j.z);
-              const relAlt = isWing ? seaH + 40 : seaH + 30;
-              if(dj <= 45 && j.y <= relAlt && Math.abs(j.roll) < 0.1){
+              // v11.52: predicted-impact gate — mirrors the AirBomb.update()
+              // hit box (L*0.55, W*0.75, deck seaH+6, fallbacks 40/8) at 0.8
+              // margin; fall time from AirBomb gravity g=15. If the hit box
+              // changes, this gate must change with it.
+              const _dy = Math.max(0.01, j.y - (seaH + 6));
+              const _tF = (j.vy + Math.sqrt(j.vy * j.vy + 30 * _dy)) / 15;
+              const _mx = tgt.motion ? tgt.motion.vx * _tF : 0, _mz = tgt.motion ? tgt.motion.vz * _tF : 0;
+              const _ix = j.x + j.vx * _tF - (tgt.x + _mx), _iz = j.z + j.vz * _tF - (tgt.z + _mz);
+              const _along = _ix * Math.sin(tgt.heading) - _iz * Math.cos(tgt.heading);
+              const _across = _ix * Math.cos(tgt.heading) + _iz * Math.sin(tgt.heading);
+              const _L = (tgt.group && tgt.group.userData.len) || 40, _W = (tgt.group && tgt.group.userData.wid) || 8;
+              if(Math.abs(_along) < _L * 0.44 && Math.abs(_across) < _W * 0.6 && Math.abs(j.roll) < 0.1){
                 j.fired = true;
                 for(let k = 0; k < j.ordnance; k++) dropBomb(j, tgt);
                 j.ordnance = 0;
