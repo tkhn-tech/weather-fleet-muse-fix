@@ -96,6 +96,8 @@
   #miniStats{font-size:10px;color:#9db8cc;text-align:center;padding:3px 4px 4px;white-space:nowrap}
   #miniStats b{color:#ffd166}
   #miniStats b.low{color:#ff5a5a}
+  /* v11.55: formation probe — diagnostic readout (design doc §7.5.1). Small, muted, inside the minimap (which is pointer-events:none, so it never captures clicks or blocks the radar). Temporary instrumentation — remove once the formation question is settled. */
+  #formProbe{font-size:9px;color:#7fa8c8;text-align:left;padding:1px 5px 4px;line-height:1.5;white-space:pre-line}
   @media (max-width:560px){ #miniMap{right:8px;top:calc(8px + env(safe-area-inset-top))} #miniCv{width:112px;height:112px} } /* v11.20: minimap slightly bigger for the fleet stats row */
   /* v11.25: Air Ops panel — launch / recall the carrier air wing. Sits
      bottom-right above the telegraph (which is ~170px tall). */
@@ -320,7 +322,7 @@
   <div class="aoStat" id="airOpsStatus">CV1 SQN 1: Deck Ready<br>CV1 SQN 2: Deck Ready</div>
 </div>
 
-<div id="miniMap"><canvas id="miniCv" width="144" height="144"></canvas><div id="miniStats">FLEET <b id="miniPct">100%</b> · <span id="miniShips">🚢×7</span></div></div>
+<div id="miniMap"><canvas id="miniCv" width="144" height="144"></canvas><div id="miniStats">FLEET <b id="miniPct">100%</b> · <span id="miniShips">🚢×7</span></div><div id="formProbe">FORM -</div></div>
 
 <div id="stageToast"><h2 id="stageName">Calm Seas</h2><p id="stageDesc">The fleet sails out. Hold formation.</p></div>
 <div id="hint">Telegraph (W/S or ↑ ↓) sets speed — the ship spools up to the order<br>Joystick / ← → / A D is the rudder — release and it returns to midships · Tab switches ship<br>Drag the sea to orbit the camera · pinch to zoom · ↺ (or R) resets it · U dives below the surface</div>
@@ -367,7 +369,7 @@
         <button data-v="close">Close</button><button data-v="medium">Medium</button><button data-v="far">Far</button></div></div>
     </div>
     <div class="btnRow"><button class="bigBtn" id="startBtn">Set Sail ⛵</button><button class="ghostBtn" id="helpBtn" title="Help — controls" aria-label="Help — controls">?</button></div>
-    <div class="ver">v11.53</div>
+    <div class="ver">v11.55</div>
     <div class="stats">
       <div class="stat"><div class="v" id="bestDist">0 nm</div><div class="k">Best distance</div></div>
       <div class="stat"><div class="v" id="bestScore">0</div><div class="k">Best score</div></div>
@@ -584,6 +586,18 @@ function softTexture(){
   return new THREE.CanvasTexture(c);
 }
 const softTex = softTexture();
+function craterTexture(){ // v11.54: hard-edged crater — black core, charred rim, transparent outside (softTex is a soft disc, which reads as a smudge)
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(0,0,0,1)');
+  grad.addColorStop(0.62, 'rgba(0,0,0,1)');
+  grad.addColorStop(0.75, 'rgba(40,30,22,0.9)');
+  grad.addColorStop(1, 'rgba(40,30,22,0)');
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+const craterTex = craterTexture();
 function canvasTexture(draw, w, h){
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   draw(c.getContext('2d'), w, h);
@@ -1147,11 +1161,13 @@ const oceanMat = new THREE.ShaderMaterial({
       // wash the bright window out.
       if(!gl_FrontFacing){
         vec3 R = normalize(vWorldPos - cameraPosition);
-        float upAmt = R.y;
-        float win = smoothstep(0.55, 0.70, upAmt); // v11.15: wider, brighter window — the v11.14 check saw only a long pale strip + grey blob, not a bright circular window overhead
-        vec3 skyRef = uSky * 1.8 + vec3(1.0, 0.95, 0.8) * pow(max(dot(R, uSunDir), 0.0), 200.0) * 3.0;
-        vec3 abyss = vec3(0.01, 0.10, 0.16);
-        vec3 col = mix(abyss, skyRef, win);
+        float upAmt = R.y + (vnoise(vWorldPos.xz * 0.5 + vec2(uTime * 0.3, -uTime * 0.2)) - 0.5) * 0.03; // v11.54: wave wobble on the window edge
+        float win = smoothstep(0.64, 0.68, upAmt); // v11.54: true edge cos(48.8deg)=0.659, ~4deg wide (was 11deg) — a sharp circle, not a gradient
+        float rim = smoothstep(0.60, 0.64, upAmt) * (1.0 - win); // v11.54: bright TIR rim just outside the window
+        vec3 sunR = normalize(vec3(uSunDir.x, 0.85, uSunDir.z)); // v11.54: sun refracted toward the zenith, so the disc lands inside the window
+        vec3 skyRef = uSky * 2.2 + vec3(1.0, 0.95, 0.8) * pow(max(dot(R, sunR), 0.0), 600.0) * 4.0;
+        vec3 abyss = vec3(0.005, 0.06, 0.10); // v11.54: darker abyss, so the window/abyss contrast reads
+        vec3 col = mix(abyss, skyRef, win) + rim * vec3(0.35, 0.65, 0.75) * 1.2;
         gl_FragColor = vec4(col, 1.0);
         return;
       }
@@ -1196,20 +1212,20 @@ const oceanMat = new THREE.ShaderMaterial({
       float ndv = max(dot(N, V), 0.0);
       // deep colour in the troughs, lighter toward the crests
       vec3 water = mix(uDeep, uBase, smoothstep(-0.15, 0.45, vH));
-      water = mix(water, uCrest, smoothstep(0.55, 1.0, vH) * 0.65);
+      water = mix(water, uCrest, smoothstep(0.55, 1.0, vH) * 0.40); // v11.54: 0.65 -> 0.40 — the crest is less pale before SSS runs, so the turquoise reads
       // v11.14: subsurface scatter — thin crests glow deep translucent
       // turquoise-blue when backlit (looking toward the sun through the
       // wave). Stronger on steep, thin crests (vSteep) as well as high ones.
-      float sss = pow(max(dot(V, -uSunDir), 0.0), 3.0) * smoothstep(0.25, 1.0, vH) * (0.6 + 0.4 * smoothstep(0.3, 0.8, vSteep));
-      water += vec3(0.05, 0.65, 0.60) * sss * 1.0; // v11.15: 0.8 -> 1.0 — the softened foam no longer buries the turquoise glow (the v11.14 check saw bright opaque white/silver crests, not glowing turquoise)
+      float sss = pow(max(dot(V, -uSunDir), 0.0), 6.0) * smoothstep(0.55, 0.95, vH) * (0.5 + 0.5 * smoothstep(0.3, 0.8, vSteep)); // v11.54: pow 3 -> 6, gate (0.25,1.0) -> (0.55,0.95) — thin sun-facing crests only
+      water = mix(water, vec3(0.02, 0.55, 0.50), clamp(sss * 1.4, 0.0, 0.85)); // v11.54: SSS is a colour mix now, not an additive term — it survives the Fresnel mix instead of being diluted by it
       // Schlick Fresnel: sky reflection takes over at grazing angles
       float F = 0.03 + 0.97 * pow(1.0 - ndv, 5.0);
-      vec3 col = mix(water, uSky, F * 0.85);
+      vec3 col = mix(water, uSky, F * 0.70); // v11.54: 0.85 -> 0.70 — sky reflection at grazing angles without washing the mid-sea
       // tight HDR sun glint + a narrow sheen (the old broad sheen read as
       // large soft blown-out white/yellow blobs, v8.1)
       vec3 H = normalize(V + uSunDir);
       float ndh = max(dot(N, H), 0.0);
-      col += vec3(1.0, 0.95, 0.8) * (pow(ndh, 300.0) * 3.0 + pow(ndh, 60.0) * 0.5) * uSunI;
+      col += vec3(1.0, 0.95, 0.8) * (pow(ndh, 300.0) * 2.0 + pow(ndh, 60.0) * 0.15) * uSunI; // v11.54: broad glint lobe 0.5 -> 0.15 — the glitter field goes, the tight pow300 sun-path sparkle stays
       // crest foam: gated on Gerstner steepness + height, laced with
       // per-pixel noise, faded with distance. v11.15: softer and sparser — the
       // v11.14 foam read as bold white; real foam (Monahan, Stage B) is a
@@ -1996,9 +2012,9 @@ const MODEL_SPEC = {
   // the bow astern; this flips the bow forward while keeping the ship
   // upright. (A plain rotateX(+90) is a reflection, det -1 — it mirrored the
   // model and left the battleships floating in the sky in v9.8.)
-  carrier:    {uri: KENNEDY_GLB, len: 174, wid: 37.8, waterline: 3.25, rot: null},
-  battleship: {uri: NJ_GLB,      len: 144, wid: 26.4, waterline: 7.4,  rot: [-1,0,0, 0,0,1, 0,1,0]},
-  destroyer:  {uri: DDG_GLB,     len: 84, wid: 17.4,  waterline: 627,  rot: [0,1,0, 0,0,1, 1,0,0]},
+  carrier:    {uri: KENNEDY_GLB, len: 174, wid: 37.8, waterline: 3.25, rot: null, deckY: 10.34}, // v11.54: deckY = main-deck height above the waterline, measured from the embedded GLBs (see v11-design.md) — flames/smoke/glow emit here, not 6-8 u below the deck
+  battleship: {uri: NJ_GLB,      len: 144, wid: 26.4, waterline: 7.4,  rot: [-1,0,0, 0,0,1, 0,1,0], deckY: 3.42},
+  destroyer:  {uri: DDG_GLB,     len: 84, wid: 17.4,  waterline: 627,  rot: [0,1,0, 0,0,1, 1,0,0], deckY: 2.9},
   // v11.15: enemy warships — DISTINCT models (Nicholas: do not reuse the player models).
   // Sovremenny (DD): bbox L 22.743 / beam 3.352 / H 5.262, bow +Z, up Y, keel -1.11.
   // Slava (CL): bbox L 5.634 / beam 0.731 / H 1.221, bow +Z, up Y, keel +0.04.
@@ -2007,9 +2023,9 @@ const MODEL_SPEC = {
   // ships (fitModel scales to spec.len and drops the waterline onto y = 0).
   // Waterlines are estimates from the bboxes — the browser check must confirm
   // the ships sit at the right height in the water.
-  enemy_dd:   {uri: ENEMY_DD_GLB, len: 84, wid: 12.4, waterline: 0.0, rot: [-1,0,0, 0,1,0, 0,0,-1]},
-  enemy_cl:   {uri: ENEMY_CL_GLB, len: 110, wid: 14.2, waterline: 0.3, rot: [-1,0,0, 0,1,0, 0,0,-1]},
-  enemy_bb:   {uri: ENEMY_BB_GLB, len: 140, wid: 19.0, waterline: 1.2, rot: null},
+  enemy_dd:   {uri: ENEMY_DD_GLB, len: 84, wid: 12.4, waterline: 0.0, rot: [-1,0,0, 0,1,0, 0,0,-1], deckY: 13.67},
+  enemy_cl:   {uri: ENEMY_CL_GLB, len: 110, wid: 14.2, waterline: 0.3, rot: [-1,0,0, 0,1,0, 0,0,-1], deckY: 1.9},
+  enemy_bb:   {uri: ENEMY_BB_GLB, len: 140, wid: 19.0, waterline: 1.2, rot: null, deckY: 2.23},
   // v11.25: Super Hornet — 18.79 m long, 13.49 m span, 1:1 metres, Y-up,
   // nose +Z (like Sovremenny/Slava) so it takes the same 180-deg Y flip.
   // waterline 0: the jet's origin is its belly, which sits on the deck.
@@ -2120,6 +2136,7 @@ roster.forEach(s => {
   _nameCount[s.type] = (_nameCount[s.type] || 0) + 1;
   s.name = s.label + ' ' + _nameCount[s.type]; // v11.51: carriers are numbered too — Carrier 1 / Carrier 2 (was a hard-coded 'Carrier')
   s.group = makeShip(s.type);
+  s.deckY = MODEL_SPEC[s.type].deckY; // v11.54: deck height for flame/smoke/glow emission
   s.group.position.set(s.dx, 0, s.dz);
   s.x = s.dx; s.z = s.dz; s.heading = 0; s.y = 0;
   // v11.0: spool rates (u/s per game-second) and rudder slew (deg/s) scale
@@ -2320,7 +2337,7 @@ const pPos = new Float32Array(P_MAX * 3);
 const pCol = new Float32Array(P_MAX * 3);
 pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
 pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
-const pMat = new THREE.PointsMaterial({size: 1.7, map: softTex, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true});
+const pMat = new THREE.PointsMaterial({size: 1.7, map: softTex, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, fog: false}); // v11.54: fog:false — underwater fog (98% at dive distance) was painting every bubble near-black
 const points = new THREE.Points(pGeo, pMat);
 points.frustumCulled = false;
 scene.add(points);
@@ -2362,9 +2379,13 @@ function addScorch(sh, wx, wz, hy){
   const ch = Math.cos(sh.heading), sn = Math.sin(sh.heading);
   const lx = dx * ch + dz * sn;
   const lz = -dx * sn + dz * ch;
-  const mat = new THREE.SpriteMaterial({map: softTex, color: 0x050505, transparent: true, opacity: 0.95, depthWrite: false}); // v11.27: darker (0x0a0a0a -> 0x050505) and more opaque, so the hole reads as a crater
+  const mat = new THREE.SpriteMaterial({map: craterTex, color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false}); // v11.54: crater texture (the black is in the texture now) — a hard-edged hole with a charred rim, not a soft smudge
   const sp = new THREE.Sprite(mat);
-  sp.position.set(lx, hy !== undefined ? hy : 1.4, lz);
+  const halfW = (sh.group.userData.wid || 20) / 2; // v11.54: pin the decal to the surface — a centre hit was buried inside the hull, a side hit floated in the air beside it
+  let px = lx, py = hy !== undefined ? hy : 1.4, pz = lz;
+  if(Math.abs(lx) > halfW * 0.3){ px = Math.sign(lx) * (halfW + 0.5); } // side hit: on the hull surface
+  else { py = (sh.deckY || 3.2) + 0.3; } // centre hit: painted on the deck
+  sp.position.set(px, py, pz);
   sp.scale.set(12 + Math.random() * 6, 12 + Math.random() * 6, 1); // v11.27: 6-9 -> 12-18 — the 2x ships need bigger holes to read as craters from the chase camera
   sh.group.add(sp);
   sh.scorches.push({sp, life: 1e9});
@@ -2396,19 +2417,19 @@ function emitPropBubbles(dt){
     if(spd < 3) continue;
     s.bubbleT = (s.bubbleT || 0) - dt;
     if(s.bubbleT > 0) continue;
-    s.bubbleT = 0.1;
+    s.bubbleT = 0.12; // v11.54: 0.1 -> 0.12 s, 2 bubbles (was 3) — 133/s fleet instead of 240/s, so the pool has room for everything else
     const ms = MODEL_SPEC[s.type] || {len: 40};
     const sx = s.x - Math.sin(s.heading) * (ms.len * 0.5);
     const sz = s.z + Math.cos(s.heading) * (ms.len * 0.5);
-    for(let b = 0; b < 3; b++){
-      spawnParticle(sx + (Math.random() - 0.5) * 3, -2.5 - Math.random(), sz + (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 0.4, 1.6 + Math.random() * 1.2, (Math.random() - 0.5) * 0.4, 2.5 + Math.random(), 0.9, 0.95, 1.0, 0.35);
+    for(let b = 0; b < 2; b++){
+      spawnParticle(sx + (Math.random() - 0.5) * 5, -2.5 - Math.random(), sz + (Math.random() - 0.5) * 5, (Math.random() - 0.5) * 0.4, 1.6 + Math.random() * 1.2, (Math.random() - 0.5) * 0.4, 2.5 + Math.random(), 0.9, 0.95, 1.0, 0.35); // v11.54: spread +-1.5 -> +-2.5 — reads as a wake, not a single-file line
     }
   }
 }
 
 // ---------- sprite pool (smoke, wakes, crest foam) ----------
 const spritePool = [];
-for(let i = 0; i < 160; i++){ // v11.47: 120 -> 160 — enemies now get smoke columns, fire glows and scorch, so the shared pool needs headroom
+for(let i = 0; i < 240; i++){ // v11.54: 160 -> 240 — smoke columns now live 4 s and fire smoke is denser; foam throttled below to pay for it
   const mat = new THREE.SpriteMaterial({map: softTex, transparent: true, opacity: 0, depthWrite: false});
   const sp = new THREE.Sprite(mat);
   sp.scale.set(4, 4, 1);
@@ -2495,6 +2516,7 @@ const state = {
   camOrbitAz: 0, camOrbitEl: 0, orbitDrag: false, orbitLastX: 0, orbitLastY: 0, // v11.6: drag/swipe orbits the camera round its anchor
   capT: 0,
   camHeading: 0, camBank: 0, headingRate: 0, camZfMul: 1, formH: 0,
+  probeLastT: -1, // v11.55: formation probe throttle (game-time seconds of the last readout update)
   windDir: 0, curX: 0, curZ: 0, cog: 0,
   diveCam: false, diveBlend: 0, dropletT: 0, // v11.14: underwater camera (U) + lens droplets
   camFollowShip: null, // v11.15: sinking-ship camera — the sinking ship the camera follows (null = flagship)
@@ -2836,7 +2858,7 @@ function reset(){
   state.rudder = 0; state.orbitDrag = false; state.kickT = 99; state.prevRudder = 0; // v11.6: dragSteer is gone (the drag orbits the camera)
   state.camHeading = 0; state.camBank = 0; state.headingRate = 0; state.camZfMul = 1;
   state.playerIdx = 0;
-  clearFleetWaypoint(); state.steadyT = 0; state.formH = 0; // v11.33: no waypoint or steady time carries into a new round
+  clearFleetWaypoint(); state.steadyT = 0; state.formH = 0; state.probeLastT = -1; // v11.33: no waypoint or steady time carries into a new round (v11.55: the probe re-arms too)
   clearWorld();
   fleet.forEach(s => {
     s.hp = s.maxHp; s.alive = true; s.sinkT = 0;
@@ -2844,6 +2866,7 @@ function reset(){
     s.telegraph = 5; s.spoolSpeed = 0; s.rudderDeg = 0; s.rudderTargetDeg = 0; s.propToasted = false;
     if(s.scorches){ s.scorches.forEach(d => s.group.remove(d.sp)); s.scorches = []; }
     if(s.fireGlow){ s.group.remove(s.fireGlow); s.fireGlow = null; } // v11.16: no fire glow carries into a new round
+    s.smokeLx = undefined; s.smokeLz = undefined; // v11.54: the smoke anchor re-rolls each round
     s.x = s.dx; s.z = s.dz; s.heading = 0; s.y = 0;
     const mo = s.motion;
     mo.x = s.dx; mo.z = s.dz; mo.heading = 0;
@@ -3160,6 +3183,37 @@ applyFleetSelection(); applyForm(settings.formation);
 buildFleetPanel();
 updateHud(); // v11.5: the HUD behind the start overlay shows the picked fleet (was x7 until the round started)
 
+// v11.55: formation probe — diagnostic readout (design doc §7.5.1).
+// formProbeText is a pure formatter (the smoke test verifies it without
+// a DOM); syncFormProbe is the thin DOM glue, called from updateHud()
+// once per second of game time. Temporary instrumentation — remove once
+// the formation question is settled. The ' R' after steadyT means the
+// reform gate is open (steadyT >= 3 s); slot errors are '-' outside
+// FLEET mode (no slot is defined there) or before the escort loop runs.
+function formProbeText(fhDeg, stT, slots){
+  const head = 'FORM fH ' + fhDeg + '° · stT ' + stT.toFixed(1) + 's' + (stT >= 3 ? ' R' : '');
+  if(!slots.length) return head + '\n-';
+  const parts = slots.map(([c, e]) => c + ' ' + (e === null || e === undefined ? '-' : Math.round(e)));
+  const lines = [];
+  for(let i = 0; i < parts.length; i += 3) lines.push(parts.slice(i, i + 3).join(' · '));
+  return head + '\n' + lines.join('\n');
+}
+function syncFormProbe(){
+  const el = $('formProbe');
+  if(!el) return;
+  if(!fleet || !fleet.length){ el.textContent = 'FORM -'; return; }
+  const fl = flagship();
+  const fhDeg = Math.round((((state.formH || 0) * 180 / Math.PI) % 360 + 360) % 360);
+  const stT = state.steadyT || 0;
+  const inFleet = settings.fleetMode === 'FLEET';
+  const slots = [];
+  for(const s of fleet){
+    if(!s.alive || s === fl) continue;
+    const code = s.key === 'carrier' ? 'CV1' : s.key === 'carrier2' ? 'CV2' : s.key.toUpperCase();
+    slots.push([code, inFleet ? (s.slotErr ?? null) : null]);
+  }
+  el.textContent = formProbeText(fhDeg, stT, slots);
+}
 function updateHud(){
   $('dist').textContent = Math.floor(state.dist);
   $('speed').textContent = Math.round(state.speed * 2.2);
@@ -3174,6 +3228,8 @@ function updateHud(){
   // v11.25: Air Ops panel status (guarded — the radar HUD is null
   // until the air-wing block runs).
   if(tacticalRadar) tacticalRadar.syncAirOps();
+  // v11.55: formation probe — once per second of game time (not per frame, so the checker reads a stable value)
+  if(state.t - state.probeLastT >= 1){ state.probeLastT = state.t; syncFormProbe(); }
 }
 
 // ---------- damage / flooding / sinking ----------
@@ -3376,7 +3432,7 @@ function damageShip(ship, dmg, hx, hz, belowWaterline = true){
   // damage is painted on), and the fire — if one starts — is pinned to
   // that spot (stored in the ship's local frame, so it rides with her).
   addScorch(ship, hx, hz, belowWaterline ? 0.6 : 2.5);
-  {
+  if(dmg >= 8 && !(ship.fire > 0)){ // v11.54: only a fire-starting hit moves the fire — a later graze no longer teleports an established fire
     const dx = hx - ship.x, dz = hz - ship.z;
     const ch = Math.cos(ship.heading), sn = Math.sin(ship.heading);
     ship.fireLx = dx * ch + dz * sn;
@@ -3388,8 +3444,8 @@ function damageShip(ship, dmg, hx, hz, belowWaterline = true){
     const ms = spawnSprite(hx, 4, hz, 1.2, 8 * szF, 8 * szF, 0.5, 0x333333, 0.6);
     ms.vy = 3;
   }
-  const side = Math.sign(hx - ship.x) || 1;
-  const end = Math.sign(hz - ship.z) || 1;
+  const side = Math.sign((hx - ship.x) * Math.cos(ship.heading) + (hz - ship.z) * Math.sin(ship.heading)) || 1; // v11.54: local across-axis (was world X — mirrored on south headings)
+  const end = Math.sign(an) || 1; // v11.54: local along-axis (was world Z — mirrored on east/west headings)
   if(belowWaterline){
     // compartment breach: flooding on the hit side and end (War Thunder grammar)
     ship.floodSide = Math.max(-1, Math.min(1, ship.floodSide + side * 0.28));
@@ -3667,6 +3723,7 @@ function update(dt){
     const c = Math.cos(state.formH), sn = Math.sin(state.formH);
     let tx = flag.x + s.dx * c - s.dz * sn;
     let tz = flag.z + s.dx * sn + s.dz * c;
+    s.slotErr = Math.hypot(tx - m.x, tz - m.z); // v11.55: probe — pure slot distance (before the keep-out/separation shifts to tx/tz below); diagnostic only, no logic reads it
     // flagship keep-out (v10.0): the lead ship is a moving wall. If this
     // escort is inside the keep-out box around the flagship, shift its
     // Arrive target laterally clear so it swerves around the flagship and
@@ -4146,7 +4203,7 @@ function update(dt){
       // her by flooding and list, not by breaking her in two — only a heavy
       // hit on the Forward Magazine does that (v10.11).
       if(s.fire > 0){
-        s.hp -= s.fire * dt * 1.0; // v11.27: 1.5 -> 1.0 — the fire now burns ~3x longer (see decay below), so the per-second damage comes down to keep the total fire damage in the same ballpark
+        s.hp -= s.fire * dt * 0.5; // v11.54: 1.0 -> 0.5 — paired with the slower decay below, so total fire damage stays within 6% (31.2 vs 33.3 HP for fire 1.0)
         s.fireT = (s.fireT || 0) + dt;
         const szF = Math.max(1, (s.group.userData.len || 42) / 42); // v11.27: fire/glow/smoke scale with the ship
         // v11.16: VISIBLE flames at the hit location. The fire's local
@@ -4157,12 +4214,12 @@ function update(dt){
         const fLz = (s.fireLz !== undefined) ? s.fireLz : (Math.random() - 0.5) * s.group.userData.len * 0.5;
         if(s.fireT > 0.15){
           s.fireT = 0;
-          const nFl = 2 + Math.floor(s.fire * 4); // v11.27: 1+2x -> 2+4x — more visible flames
+          const nFl = 3 + Math.floor(s.fire * 6); // v11.54: 2+4x -> 3+6x — taller, denser flames
           for(let fi = 0; fi < nFl; fi++){
             const fx = s.x + fLx * fch - fLz * fsn + (Math.random() - 0.5) * 1.5;
             const fz = s.z + fLx * fsn + fLz * fch + (Math.random() - 0.5) * 1.5;
-            spawnParticle(fx, s.y + 2.5, fz, (Math.random() - 0.5), 2 + Math.random() * 2.5, (Math.random() - 0.5),
-              0.8, 1, 0.65, 0.2, -0.5); // v11.27: life 0.6 -> 0.8 — flames linger a touch longer
+            spawnParticle(fx, s.y + (s.deckY || 2.5) + 0.5, fz, (Math.random() - 0.5), 3 + Math.random() * 3, (Math.random() - 0.5),
+              1.0, 1, 0.65, 0.2, -0.5); // v11.54: emit at deck height (was s.y + 2.5, 6-8 u below the carrier deck), life 0.8 -> 1.0, rise 3-6 u
           }
         }
         // fire glow: a persistent flickering sprite on the hull at the fire,
@@ -4170,22 +4227,22 @@ function update(dt){
         if(!s.fireGlow){
           const gm = new THREE.SpriteMaterial({map: softTex, color: 0xff7711, transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending});
           s.fireGlow = new THREE.Sprite(gm);
-          s.fireGlow.position.set(fLx, 3.2, fLz);
+          s.fireGlow.position.set(fLx, (s.deckY || 3.2), fLz);
           s.group.add(s.fireGlow);
         }
         const fl = 0.7 + 0.3 * Math.sin(state.t * 11 + s.x) + 0.2 * Math.sin(state.t * 17 + s.z);
         const gScale = (4 + s.fire * 4) * szF * (0.85 + 0.3 * fl); // v11.27: glow x szF
         s.fireGlow.scale.set(gScale, gScale * 1.3, 1);
         s.fireGlow.material.opacity = Math.max(0.15, Math.min(0.95, 0.5 + 0.3 * fl + s.fire * 0.15));
-        s.fireGlow.position.set(fLx, 3.2, fLz);
+        s.fireGlow.position.set(fLx, (s.deckY || 3.2), fLz);
         // thick black smoke column from the fire, drifting with the wind
         s.fireSmokeT = (s.fireSmokeT || 0) + dt;
         if(s.fireSmokeT > 0.2){ // v11.27: 0.3 -> 0.2 s — the smoke column feeds faster
           s.fireSmokeT = 0;
-          const sm = spawnSprite(s.x + fLx * fch - fLz * fsn, s.y + 4, s.z + fLx * fsn + fLz * fch, 3.5, (5 + s.fire * 2) * szF, (5 + s.fire * 2) * szF, 1.0, 0x141414, 0.85); // v11.27: fire smoke bigger (x szF), longer-lived (2.5 -> 3.5 s), slightly more opaque — a thick black column
-          sm.vy = 3; sm.vx = Math.sin(state.windDir) * 1.2; sm.vz = -Math.cos(state.windDir) * 1.2;
+          const sm = spawnSprite(s.x + fLx * fch - fLz * fsn, s.y + (s.deckY || 3.2) + 1.5, s.z + fLx * fsn + fLz * fch, 4.0, (3 + s.fire * 1.5) * szF, (3 + s.fire * 1.5) * szF, 0.4, 0x141414, 0.85); // v11.54: narrower base (3+1.5x), slower growth (0.4, not x33), life 4.0 s, emitted at deck height — an 18-u column
+          sm.vy = 4.5; sm.vx = Math.sin(state.windDir) * 1.2; sm.vz = -Math.cos(state.windDir) * 1.2;
         }
-        s.fire = Math.max(0, s.fire - dt * (s.floodTotal > 0.4 ? 0.05 : 0.015)); // v11.27: 0.12/0.04 -> 0.05/0.015 — a fire now burns for ~1-2 minutes, not ~25 s, so a burning ship keeps burning until she floods out or sinks (the v11.17 check saw flames vanish within a minute)
+        s.fire = Math.max(0, s.fire - dt * (s.floodTotal > 0.4 ? 0.03 : 0.008)); // v11.54: 0.05/0.015 -> 0.03/0.008 — fire 1.0 lasts 125 s dry (was 67 s), 33 s flooded (was 20 s)
         if(s.fire <= 0 && s.fireGlow){ s.group.remove(s.fireGlow); s.fireGlow = null; }
         if(s.hp <= 0) sinkShip(s, pickSinkMode(s, 25));
       }
@@ -4201,11 +4258,16 @@ function update(dt){
         const smokeInt = hpFrac < 0.4 ? 0.3 : 0.45; // v11.27: 0.35/0.6 -> 0.3/0.45 — more frequent smoke
         if(s.smokeT > smokeInt){
           s.smokeT = 0;
-          const sx = s.x + (Math.random() - 0.5) * s.group.userData.wid;
-          const sz = s.z + (Math.random() - 0.5) * s.group.userData.len * 0.4;
+          if(s.smokeLx === undefined){ // v11.54: one anchor per ship — the puffs stack into a column instead of scattering as orbs
+            if(s.fire > 0 && s.fireLx !== undefined){ s.smokeLx = s.fireLx; s.smokeLz = s.fireLz; } // burning: reuse the fire anchor so the two columns coincide
+            else { s.smokeLx = (Math.random() - 0.5) * s.group.userData.wid * 0.5; s.smokeLz = (Math.random() - 0.5) * s.group.userData.len * 0.2; }
+          }
+          const fch = Math.cos(s.heading), fsn = Math.sin(s.heading);
+          const sx = s.x + s.smokeLx * fch - s.smokeLz * fsn;
+          const sz = s.z + s.smokeLx * fsn + s.smokeLz * fch;
           const szF = Math.max(1, (s.group.userData.len || 42) / 42); // v11.27: smoke scales with the ship
-          const sm = spawnSprite(sx, s.y + 2.5, sz, 3.5, 3 * szF, 3 * szF, 1.2, 0x1a1a1a, hpFrac < 0.4 ? 0.75 : 0.55); // v11.27: bigger (3 x szF), darker (0x2a2a2a -> 0x1a1a1a), more opaque, longer-lived — a thick black column, not small puffs
-          sm.vy = 2.5; // v11.27: 1.5 -> 2.5 — the column rises higher
+          const sm = spawnSprite(sx, s.y + (s.deckY || 2.5), sz, 4.0, 2.2 * szF, 2.2 * szF, 0.45, 0x1a1a1a, hpFrac < 0.4 ? 0.85 : 0.65); // v11.54: narrower base (2.2x), slower growth (0.45), life 4.0 s, emitted at deck height — a 14-u column
+          sm.vy = 3.5; // v11.54: 2.5 -> 3.5 — the column rises higher
           if(hpFrac < 0.4 && Math.random() < 0.7){ // v11.27: 0.5 -> 0.7 — more embers below 40%
             spawnParticle(sx, s.y + 2, sz, (Math.random() - 0.5), 2 + Math.random() * 2, (Math.random() - 0.5),
               0.6, 1, 0.6, 0.15, -0.5); // v11.27: life 0.4 -> 0.6
@@ -4222,21 +4284,21 @@ function update(dt){
           const bx = s.x + Math.cos(s.heading) * side * s.group.userData.wid * 0.5;
           const bz = s.z + Math.sin(s.heading) * side * s.group.userData.wid * 0.5;
           for(let bi = 0; bi < 3; bi++){ // v11.27: 1 -> 3 bubbles per emission — a visible leak stream
-            spawnParticle(bx + (Math.random() - 0.5) * 2, s.y + 0.3, bz + (Math.random() - 0.5) * 2, (Math.random() - 0.5), 0.8 + Math.random(), (Math.random() - 0.5),
-              1.2, 0.85, 0.92, 0.95, -1.5);
+            spawnParticle(bx + (Math.random() - 0.5) * 2, s.y + 0.3, bz + (Math.random() - 0.5) * 2, (Math.random() - 0.5), 1.2 + Math.random() * 0.8, (Math.random() - 0.5),
+              2.0, 0.85, 0.92, 0.95, 0.5); // v11.54: vy 0.8-1.8 -> 1.2-2.0, life 1.2 -> 2.0, grav -1.5 -> +0.5 — a rising stream now, not a fizz at the waterline
           }
           // v11.16: white water washing over the deck at the flooded
           // waterline — the flooding reads from the surface, not just as a
           // list. A pale wash sprite on the flooded side, at the waterline.
           const szF = Math.max(1, (s.group.userData.len || 42) / 42); // v11.27
-          const wsm = spawnSprite(bx, s.y + 0.8, bz, 1.5, 3.5 * szF, 2 * szF, 0.8, 0xdfe9ee, 0.75); // v11.27: bigger wash (x szF), longer-lived, more opaque
+          const wsm = spawnSprite(bx, s.y + 0.8, bz, 2.0, 5 * szF, 2.5 * szF, 0.8, 0xdfe9ee, 0.8); // v11.54: life 1.5 -> 2.0, size 5x2.5 szF, opacity 0.8 — water over the deck edge, not a pale dot
           wsm.vy = 0.5;
         }
       }
       // counter-flooding: list straightens, but draft and weight grow
       const cf = Math.abs(s.floodSide) > 0.45 ? 0.5 : 1;
-      s.list = s.floodSide * 0.28 * cf; // v11.27: 0.18 -> 0.28 — the list from flooding is more pronounced
-      s.trim = s.floodEnd * 0.16; // v11.27: 0.10 -> 0.16 — more pronounced trim
+      s.list = s.floodSide * 0.35; // v11.54: 0.28*cf -> 0.35 — max 20 deg (was 8 deg); counter-flooding still grows the draft, but the visual no longer shrinks as the damage grows
+      s.trim = s.floodEnd * 0.22; // v11.54: 0.16 -> 0.22 — max 12.6 deg (was 9.2 deg)
       s.draft = (cf < 1 ? 0.4 : 0) + s.floodTotal * 1.2; // v11.27: 0.25/0.7 -> 0.4/1.2 — a flooded ship sits VISIBLY lower, the waterline rising on her hull (the v11.17 check saw flooded ships at their normal waterline)
       s.speedFactor = 1 - 0.12 * s.floodTotal;
       // capsize: list past ~35-45 deg or flooding past ~90% of buoyancy
@@ -4314,7 +4376,7 @@ function update(dt){
             1.2 + Math.random() * 0.6, 1, 1, 1, 2.2);
         }
       }
-      s.group.position.set(s.x, s.y, s.z);
+      s.group.position.set(s.x, s.y - s.floodTotal * 0.9, s.z); // v11.54: visual-only extra sink (up to 0.9 u) — physics s.y/draft untouched, so flooding rates and the swamp check do not change
       s.group.rotation.set(s.pitchSm + s.trim, -s.heading, s.rollSm + s.list + mo.heel + kick + s.heelKick);
       // v11.8: freak-wave hit. When the crest passes a ship, the angle
       // between the wave's travel direction and the ship's axis decides
@@ -4407,7 +4469,7 @@ function update(dt){
       s.bubSinkT = (s.bubSinkT || 0) + dt;
       if(s.bubSinkT > 0.06){ // v11.27: 0.08 -> 0.06 s — a denser plume
         s.bubSinkT = 0;
-        const nBub = 6 + Math.floor(f * 8); // v11.27: 4 + f*4 -> 6 + f*8 — a thick, bright bubble column
+        const nBub = 5 + Math.floor(f * 6); // v11.54: 6 + f*8 -> 5 + f*6 — the fog fix makes each bubble visible, so fewer are needed
         const side = Math.sign(s.floodSide || s.listDir);
         for(let bi = 0; bi < nBub; bi++){
           spawnParticle(
@@ -4415,7 +4477,7 @@ function update(dt){
             s.y + 0.5,
             s.z + (Math.random() - 0.5) * s.group.userData.len * 0.4 + Math.sin(s.heading) * side * s.group.userData.wid * 0.3,
             (Math.random() - 0.5) * 0.4, 2.5 + Math.random() * 1.5, (Math.random() - 0.5) * 0.4,
-            4.0, 0.95, 1.0, 1.0, 2); // v11.27: life 3.5 -> 4.0 — a taller bubble column
+            4.0, 0.95, 1.0, 1.0, 0.5); // v11.54: grav 2 -> 0.5 — slower, steadier rise keeps the column evenly dense over its full height
         }
       }
       if(s.fire > 0 && s.y < -1){
@@ -4464,7 +4526,7 @@ function update(dt){
       // Small, soft, frequent puffs — the old big discrete slabs read as
       // stepped white blocks (v8.1).
       s.wakeT += dt;
-      if(spd > 0.15 && s.wakeT > 0.70 - 0.20 * spd){ // v11.48: throttled (was 0.06-0.03*spd, ~33/s/ship) — the pool holds 160 sprites, so foam must leave room for damage smoke/fire
+      if(spd > 0.15 && s.wakeT > 0.85 - 0.25 * spd){ // v11.54: 0.70-0.20*spd -> 0.85-0.25*spd — foam pays for the 240 pool (26.6/s -> ~21/s)
         s.wakeT = 0;
         const stX = s.x - Math.sin(s.heading) * s.group.userData.len / 2;
         const stZ = s.z + Math.cos(s.heading) * s.group.userData.len / 2;
@@ -4472,7 +4534,7 @@ function update(dt){
         w.vz = 0;
       }
       s.kelvinT += dt;
-      if(spd > 0.15 && s.kelvinT > 1.40 - 0.40 * spd){ // v11.48: throttled (was 0.16-0.08*spd, ~25/s/ship for both arms) — same pool-budget reason as the wash
+      if(spd > 0.15 && s.kelvinT > 1.70 - 0.50 * spd){ // v11.54: 1.40-0.40*spd -> 1.70-0.50*spd — same pool-budget reason as the wash
         s.kelvinT = 0;
         [-1, 1].forEach(arm => {
           const d = 8 + Math.random() * 24;
@@ -4900,7 +4962,7 @@ function makeEnemy(cls, i, x, z, heading){
     gunT: 2 + Math.random() * 3, torpT: 8 + Math.random() * 10,
     circleDir: (i % 2 === 0) ? 1 : -1, // alternate circling direction
     skill: settings.enemySkill || 'veteran',
-    cls, group: wrap,
+    cls, group: wrap, deckY: spec.deckY, // v11.54: deck height for flame/smoke/glow emission
     floodSide: 0, floodEnd: 0, floodTotal: 0, floodDestroyed: false,
     list: 0, trim: 0, draft: 0, fire: 0, listDir: (i % 2 === 0) ? 1 : -1,
     pitchSm: 0, rollSm: 0, pitchVel: 0, rollVel: 0,
@@ -5060,15 +5122,21 @@ function updateEnemies(dt){
     e.rollVel += ((mo.roll * rockGain - e.rollSm) * springK - dampK * e.rollVel * (1 + Math.abs(e.rollVel) * 1.5)) * dt;
     e.pitchSm += e.pitchVel * dt;
     e.rollSm += e.rollVel * dt;
-    e.y = mo.y;
-    e.group.position.set(e.x, e.y, e.z);
-    e.group.rotation.set(e.pitchSm, -e.heading, e.rollSm + mo.heel);
+    // v11.54: enemy flooding renders like a player ship — decay/spread, list/trim/draft, visual sink. Presentation only: no flood-sinking trigger, so no balance or round-end change.
+    if(!e.floodDestroyed){ e.floodSide *= Math.max(0, 1 - dt * 0.04); e.floodEnd *= Math.max(0, 1 - dt * 0.04); e.floodTotal *= Math.max(0, 1 - dt * 0.025); }
+    else { e.floodTotal = Math.min(1, e.floodTotal + dt * 0.02); }
+    if(e.floodTotal > 0.25){ e.floodTotal = Math.min(1, e.floodTotal + dt * 0.008 * (1 + Math.abs(e.motion.forwardSpeed) / 14)); e.floodSide = Math.max(-1, Math.min(1, e.floodSide + (e.listDir * 0.01 * dt))); }
+    e.list = e.floodSide * 0.35; e.trim = e.floodEnd * 0.22;
+    e.draft = (Math.abs(e.floodSide) > 0.45 ? 0.5 : 0) + e.floodTotal * 1.2;
+    e.y = mo.y - e.draft;
+    e.group.position.set(e.x, e.y - e.floodTotal * 0.9, e.z);
+    e.group.rotation.set(e.pitchSm + e.trim, -e.heading, e.rollSm + e.list + mo.heel);
     // v11.48: sprite stern wash + Kelvin wake — the foam ring is gone and
     // enemies are not in uShips, so this is their only foam. Same throttled,
     // soft spawners as the player ships, driven by the enemy's own speed.
     const eSpd = Math.min(1, Math.abs(e.motion.forwardSpeed) / 14);
     e.wakeT = (e.wakeT || 0) + dt;
-    if(eSpd > 0.15 && e.wakeT > 0.70 - 0.20 * eSpd){
+    if(eSpd > 0.15 && e.wakeT > 0.85 - 0.25 * eSpd){ // v11.54: same foam throttle as the player side
       e.wakeT = 0;
       const stX = e.x - Math.sin(e.heading) * e.group.userData.len / 2;
       const stZ = e.z + Math.cos(e.heading) * e.group.userData.len / 2;
@@ -5076,7 +5144,7 @@ function updateEnemies(dt){
       w.vz = 0;
     }
     e.kelvinT = (e.kelvinT || 0) + dt;
-    if(eSpd > 0.15 && e.kelvinT > 1.40 - 0.40 * eSpd){
+    if(eSpd > 0.15 && e.kelvinT > 1.70 - 0.50 * eSpd){ // v11.54: same foam throttle as the player side
       e.kelvinT = 0;
       [-1, 1].forEach(arm => {
         const d = 8 + Math.random() * 24;
@@ -5100,10 +5168,15 @@ function updateEnemies(dt){
       if(e.smokeT > smokeInt){
         e.smokeT = 0;
         const eszF = Math.max(1, (e.group.userData.len || 42) / 42);
-        const sx = e.x + (Math.random() - 0.5) * e.group.userData.wid;
-        const sz = e.z + (Math.random() - 0.5) * e.group.userData.len * 0.4;
-        const sm = spawnSprite(sx, e.y + 2.5, sz, 3.5, 3 * eszF, 3 * eszF, 1.2, 0x1a1a1a, eHpFrac < 0.4 ? 0.75 : 0.55);
-        sm.vy = 2.5;
+        if(e.smokeLx === undefined){ // v11.54: one anchor per ship — a column, not scattered orbs
+          if(e.fire > 0 && e.fireLx !== undefined){ e.smokeLx = e.fireLx; e.smokeLz = e.fireLz; }
+          else { e.smokeLx = (Math.random() - 0.5) * e.group.userData.wid * 0.5; e.smokeLz = (Math.random() - 0.5) * e.group.userData.len * 0.2; }
+        }
+        const fch = Math.cos(e.heading), fsn = Math.sin(e.heading);
+        const sx = e.x + e.smokeLx * fch - e.smokeLz * fsn;
+        const sz = e.z + e.smokeLx * fsn + e.smokeLz * fch;
+        const sm = spawnSprite(sx, e.y + (e.deckY || 2.5), sz, 4.0, 2.2 * eszF, 2.2 * eszF, 0.45, 0x1a1a1a, eHpFrac < 0.4 ? 0.85 : 0.65); // v11.54: narrower base, slower growth, life 4.0 s, deck height — a 14-u column
+        sm.vy = 3.5;
         if(eHpFrac < 0.4 && Math.random() < 0.7){
           spawnParticle(sx, e.y + 2, sz, (Math.random() - 0.5), 2 + Math.random() * 2, (Math.random() - 0.5),
             0.6, 1, 0.6, 0.15, -0.5);
@@ -5111,7 +5184,7 @@ function updateEnemies(dt){
       }
     }
     if(e.fire > 0){
-      e.hp -= e.fire * dt * 1.0; // a fire burns her down
+      e.hp -= e.fire * dt * 0.5; // v11.54: 1.0 -> 0.5 — paired with the slower decay, same total fire damage
       const fch = Math.cos(e.heading), fsn = Math.sin(e.heading);
       const fLx = (e.fireLx !== undefined) ? e.fireLx : (Math.random() - 0.5) * e.group.userData.wid;
       const fLz = (e.fireLz !== undefined) ? e.fireLz : (Math.random() - 0.5) * e.group.userData.len * 0.5;
@@ -5119,35 +5192,37 @@ function updateEnemies(dt){
       e.fireT = (e.fireT || 0) + dt;
       if(e.fireT > 0.15){
         e.fireT = 0;
-        const nFl = 2 + Math.floor(e.fire * 4);
+        const nFl = 3 + Math.floor(e.fire * 6); // v11.54: 2+4x -> 3+6x — taller, denser flames
         for(let fi = 0; fi < nFl; fi++){
           const fx = e.x + fLx * fch - fLz * fsn + (Math.random() - 0.5) * 1.5;
           const fz = e.z + fLx * fsn + fLz * fch + (Math.random() - 0.5) * 1.5;
-          spawnParticle(fx, e.y + 2.5, fz, (Math.random() - 0.5), 2 + Math.random() * 2.5, (Math.random() - 0.5),
-            0.8, 1, 0.65, 0.2, -0.5);
+          spawnParticle(fx, e.y + (e.deckY || 2.5) + 0.5, fz, (Math.random() - 0.5), 3 + Math.random() * 3, (Math.random() - 0.5),
+            1.0, 1, 0.65, 0.2, -0.5); // v11.54: emit at deck height, life 0.8 -> 1.0, rise 3-6 u
         }
       }
       if(!e.fireGlow){
         const gm = new THREE.SpriteMaterial({map: softTex, color: 0xff7711, transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending});
         e.fireGlow = new THREE.Sprite(gm);
-        e.fireGlow.position.set(fLx, 3.2, fLz);
+        e.fireGlow.position.set(fLx, (e.deckY || 3.2), fLz);
         e.group.add(e.fireGlow);
       }
       const fl = 0.7 + 0.3 * Math.sin(state.t * 11 + e.x) + 0.2 * Math.sin(state.t * 17 + e.z);
       const gScale = (4 + e.fire * 4) * eszF * (0.85 + 0.3 * fl);
       e.fireGlow.scale.set(gScale, gScale * 1.3, 1);
       e.fireGlow.material.opacity = Math.max(0.15, Math.min(0.95, 0.5 + 0.3 * fl + e.fire * 0.15));
-      e.fireGlow.position.set(fLx, 3.2, fLz);
+      e.fireGlow.position.set(fLx, (e.deckY || 3.2), fLz);
       e.fireSmokeT = (e.fireSmokeT || 0) + dt;
       if(e.fireSmokeT > 0.2){
         e.fireSmokeT = 0;
-        const sm = spawnSprite(e.x + fLx * fch - fLz * fsn, e.y + 4, e.z + fLx * fsn + fLz * fch, 3.5, (5 + e.fire * 2) * eszF, (5 + e.fire * 2) * eszF, 1.0, 0x141414, 0.85);
-        sm.vy = 3; sm.vx = Math.sin(state.windDir) * 1.2; sm.vz = -Math.cos(state.windDir) * 1.2;
+        const sm = spawnSprite(e.x + fLx * fch - fLz * fsn, e.y + (e.deckY || 3.2) + 1.5, e.z + fLx * fsn + fLz * fch, 4.0, (3 + e.fire * 1.5) * eszF, (3 + e.fire * 1.5) * eszF, 0.4, 0x141414, 0.85); // v11.54: narrower base, slower growth, life 4.0 s, deck height — an 18-u column
+        sm.vy = 4.5; sm.vx = Math.sin(state.windDir) * 1.2; sm.vz = -Math.cos(state.windDir) * 1.2;
       }
-      e.fire = Math.max(0, e.fire - dt * 0.015); // burns ~1-2 minutes, like the player fire
+      e.fire = Math.max(0, e.fire - dt * 0.008); // v11.54: 0.015 -> 0.008 — fire 1.0 lasts 125 s, like the player fire
       if(e.fire <= 0 && e.fireGlow){ e.group.remove(e.fireGlow); e.fireGlow = null; }
       if(e.hp <= 0){ // a fire that burns her down sinks her (settle, not breakup)
         e.hp = 0; e.alive = false; e.sinkT = 0; e.listDir = Math.random() < 0.5 ? -1 : 1;
+        if(e.fireGlow){ e.group.remove(e.fireGlow); e.fireGlow = null; } // v11.54: the fire dies with her
+        burst(e.x, 2, e.z, Math.min(80, Math.round(40 * eszF)), [1, 0.55, 0.15], 7, 4); // v11.54: one burst at the fire-death moment, so the death reads
         toast('💥 Enemy ' + e.label + ' sunk', 'the fleet holds the sea a little longer');
         continue; // dead — no gunnery or torpedoes from a sinking ship
       }
@@ -5235,8 +5310,18 @@ function updateEnemySinking(e, dt){
       }
     }
   } else {
+    // v11.54: the sinking honours her mode — the player targets (capsize roll 1.5, bow/stern pitch +-0.35 with roll 0.95, settle 0.15/0.05), not the unconditional 86-deg roll
+    const mode = e.sinkMode || 'settle';
+    const sideSign = e.floodSide !== 0 ? Math.sign(e.floodSide) : e.listDir;
+    const endSign = e.floodEnd !== 0 ? Math.sign(e.floodEnd) : 1;
+    let rollTarget, pitchTarget;
+    if(mode === 'capsize'){ rollTarget = 1.5 * sideSign; pitchTarget = 0.1 * endSign; }
+    else if(mode === 'bow'){ rollTarget = 0.95 * e.listDir; pitchTarget = 0.35; }
+    else if(mode === 'stern'){ rollTarget = 0.95 * e.listDir; pitchTarget = -0.35; }
+    else if(mode === 'breakup'){ rollTarget = 0.6 * e.listDir; pitchTarget = 0.15; }
+    else { rollTarget = 0.15 * e.listDir; pitchTarget = 0.05; }
     e.group.position.set(e.x, e.y, e.z);
-    e.group.rotation.set(e.pitchSm + f * 0.1, -e.heading, e.rollSm + f * 1.5 * e.listDir);
+    e.group.rotation.set(e.pitchSm + f * pitchTarget, -e.heading, e.rollSm + f * rollTarget);
   }
   e.bubSinkT = (e.bubSinkT || 0) + dt;
   if(e.bubSinkT > 0.08){ // v11.27: 0.12 -> 0.08 s — a denser plume, matching the player sinking
@@ -5386,7 +5471,7 @@ function updatePlayerGuns(dt){
 // transfer — so enemies get their own lighter path: hp, a hit flash and
 // fireball, and when hp reaches 0 she goes down through the existing enemy
 // sinking presentation (updateEnemySinking: capsize, air bubbles, -20).
-function damageEnemy(e, dmg, hx, hz){
+function damageEnemy(e, dmg, hx, hz, belowWaterline = false){ // v11.54: a missile hit passes true — enemies can flood now
   if(!e.alive) return;
   const hpBefore = e.hp; // v11.47: the magazine HP gate reads hp BEFORE the hit
   e.hp -= dmg;
@@ -5403,6 +5488,9 @@ function damageEnemy(e, dmg, hx, hz){
   const sw = spawnSprite(hx, 2, hz, 0.4, 4 * eszF, 4 * eszF, 6 * eszF, 0xffffff, 0.5); // v11.47: shockwave — enemy hit parity with the player side
   sw.vy = 1;
   burst(hx, 3, hz, Math.min(60, Math.round(Math.min(30, 10 + Math.floor(dmg)) * eszF)), [1, 0.75, 0.3], 6 + dmg * 0.15, 5);
+  burst(e.x, 2, e.z, Math.min(60, Math.round(22 * eszF)), [1, 0.9, 0.7], 4, 2); // v11.54: the two missing centre bursts — a 20-dmg magazine hit now fires 3 bursts, like a player hit
+  burst(e.x, 2, e.z, Math.min(40, Math.round(12 * eszF)), [1, 0.6, 0.2], 3, 3);
+  state.shake = Math.min(18, state.shake + 10); explosion(); // v11.54: shake + sound, like a player hit
   addScorch(e, hx, hz, 2.5); // v11.47: enemy hulls accumulate visible craters, like player hulls
   const s = spawnSprite(e.x, 3, e.z, 0.9, 10 * eszF, 10 * eszF, 0.4, 0x666666, 0.55); // v11.47: hit smoke — enemy hit parity
   s.vy = 4;
@@ -5418,16 +5506,23 @@ function damageEnemy(e, dmg, hx, hz){
       (Math.random() - 0.5) * 1.5, 2 + Math.random() * 2, (Math.random() - 0.5) * 1.5,
       0.7, 1, 0.6 + Math.random() * 0.3, 0.15, -0.5);
   }
+  if(belowWaterline){ // v11.54: a missile (below-waterline) hit breaches a compartment — same increments as a player hit (0.28/0.22/0.16), dmg >= 12 destroys it
+    const across = (hx - e.x) * Math.cos(e.heading) + (hz - e.z) * Math.sin(e.heading);
+    e.floodSide = Math.max(-1, Math.min(1, e.floodSide + (Math.sign(across) || 1) * 0.28));
+    e.floodEnd = Math.max(-1, Math.min(1, e.floodEnd + (Math.sign(an) || 1) * 0.22));
+    e.floodTotal = Math.min(1, e.floodTotal + 0.16);
+    if(dmg >= 12) e.floodDestroyed = true;
+  }
   // v11.47: a hard hit can start a fire on an enemy too (the fire field
   // already exists, unused until now). The fire position is stored in the
   // enemy's local frame, like the player's fireLx/fireLz.
-  if(dmg >= 8) e.fire = Math.min(1, (e.fire || 0) + 0.5);
-  {
+  if(dmg >= 8 && !(e.fire > 0)){ // v11.54: only a fire-starting hit moves the fire — pinned BEFORE the fire starts below, so this tests the pre-hit state (damageShip already orders it this way; the enemy side had the fire-start first, which would have made this condition always false)
     const dx = hx - e.x, dz = hz - e.z;
     const ch = Math.cos(e.heading), sn = Math.sin(e.heading);
     e.fireLx = dx * ch + dz * sn;
     e.fireLz = -dx * sn + dz * ch;
   }
+  if(dmg >= 8) e.fire = Math.min(1, (e.fire || 0) + 0.5);
   // v11.47: magazine detonation — the same rule as the player side: a heavy
   // hit (dmg >= 15) in the Forward Magazine blows her in two at once if it
   // is the killing blow, or if she was already at or below half HP.
@@ -5446,7 +5541,8 @@ function damageEnemy(e, dmg, hx, hz){
     e.hp = 0;
     e.alive = false;
     e.sinkT = 0;
-    e.listDir = Math.random() < 0.5 ? -1 : 1; // capsize one way or the other
+    e.sinkMode = pickSinkMode(e, Math.min(dmg, 39), magHit); // v11.54: she sinks by her damage mode (capsize/bow/stern/settle), not always rolling 86 deg — dmg capped at 39 so the freak-wave lethal call (damageEnemy(e, e.hp, ...) as a kill sentinel, up to 90) does not trip pickSinkMode's dmg>=40 breakup; a real breakup still comes from the magazine branch
+    if(e.fireGlow){ e.group.remove(e.fireGlow); e.fireGlow = null; } // v11.54: the fire dies with her — no glow on a sinking hull
     burst(e.x, 2, e.z, Math.min(80, Math.round(40 * eszF)), [1, 0.55, 0.15], 7, 4); // v11.27: 40 -> 40 x eszF
     toast('💥 Enemy ' + e.label + ' sunk', 'the fleet holds the sea a little longer');
   }
@@ -5626,7 +5722,7 @@ function idleUpdate(dt){
 // frame in loop(), after updateCamera, so it uses the camera's final position.
 // v11.14: fog objects for the underwater switch — dense exponential
 // abyssal fog (#031e30) when submerged, the normal linear fog when surfaced.
-const underFog = new THREE.FogExp2(0x031e30, 0.03); // v11.16: 0.08 -> 0.03 — the dense fog hid sinking ships; Cold Waters keeps ships at combat range clearly distinguishable
+const underFog = new THREE.FogExp2(0x031e30, 0.025); // v11.54: 0.03 -> 0.025 — the murk stays, but a hull at dive range keeps ~2x more of its own colour
 let surfaceFog = null;
 let prevUs = 0;
 // ============================================================================
@@ -6380,7 +6476,7 @@ class AntiShipMissile {
   detonate(){
     const tgt = this.target;
     if(tgt && tgt.alive){
-      if(tgt.isEnemy) damageEnemy(tgt, this.dmg, this.x, this.z);
+      if(tgt.isEnemy) damageEnemy(tgt, this.dmg, this.x, this.z, true); // v11.54: a missile floods an enemy, like a player ship
       else damageShip(tgt, this.dmg, this.x, this.z, true);
       toast('💥 Missile hit', (tgt.label || tgt.name) + ' struck by an anti-ship missile');
     }
@@ -7844,7 +7940,7 @@ function updateUnderwater(dt){
   // fog-using materials — a one-time transition cost).
   if(us > 0.5){
     if(scene.fog !== underFog) scene.fog = underFog;
-    underFog.density = 0.02 + (us - 0.5) * 0.02; // v11.16: 0.02 at the surface, 0.03 fully under (was 0.08) — at 0.03 a ship at 20 units is only ~30% fogged and clearly readable, at 30 units ~56%; distant ships still fade into the murk
+    underFog.density = 0.015 + (us - 0.5) * 0.02; // v11.54: 0.02 -> 0.015 base — at 0.025 fully under, a ship at 20 units is ~22% fogged (was 30%), at 68 units 84% (was 98%)
   } else {
     if(scene.fog !== surfaceFog) scene.fog = surfaceFog;
     surfaceFog.color.lerpColors(stageBase.sky, UNDER_COL, us);
@@ -7852,11 +7948,11 @@ function updateUnderwater(dt){
     surfaceFog.far = 5000 + (55 - 5000) * us;
   }
   scene.background.lerpColors(stageBase.sky, UNDER_COL, us);
-  sun.intensity = stageBase.sunI + (0.45 - stageBase.sunI) * us; // v11.16: 0.25 -> 0.45 — hulls read as pure black silhouettes at 0.25; the sun must give the hull readable detail underwater
-  hemi.intensity = 0.9 + (0.6 - 0.9) * us; // v11.16: 0.45 -> 0.6 — same reason: the ambient must lift the hull out of pure black
+  sun.intensity = stageBase.sunI + (0.55 - stageBase.sunI) * us; // v11.54: 0.45 -> 0.55 — more sun underwater, so the fog cut has something to lift
+  hemi.intensity = 0.9 + (0.8 - 0.9) * us; // v11.54: 0.6 -> 0.8 fully under — the ambient lifts the hull out of pure black
   oceanUniforms.uSunI.value = stageBase.sunI + (0.2 - stageBase.sunI) * us;
   skyDome.visible = us < 0.5;
-  $('waterTint').style.opacity = (us * 0.32).toFixed(2);
+  $('waterTint').style.opacity = (us * 0.22).toFixed(2); // v11.54: 0.32 -> 0.22 — the tint overlay darkens the underwater frame less
   // v11.14: the underwater post pass fades in with the submersion
   if(underPass){ underPass.uniforms.uUnder.value = us; underPass.uniforms.uTime.value = state.t; }
   // v11.14: god rays + marine snow follow the camera, visible underwater
@@ -7879,11 +7975,11 @@ function updateUnderwater(dt){
   }
   // v11.14: surfacing — when the camera crosses back above the surface,
   // the lens droplets run off over 2 s (v11.15).
-  if(prevUs > 0.5 && us <= 0.5) state.dropletT = 2.0; // v11.15: 1.5 -> 2.0 s — the v11.14 check saw no droplets in the post-surface frame
+  if(prevUs > 0.5 && us <= 0.15) state.dropletT = 3.0; // v11.54: trigger AT the surface (us 0.15, not 0.5) and 3 s — the timer used to start while the camera was still 2 u under
   prevUs = us;
   if(state.dropletT > 0){
     state.dropletT = Math.max(0, state.dropletT - dt);
-    const f = state.dropletT / 2.0;
+    const f = state.dropletT / 3.0;
     const el = $('lensDroplets');
     el.style.opacity = (f * 0.95).toFixed(2);
     el.style.transform = 'translateY(' + ((1 - f) * 24).toFixed(1) + 'px)';
